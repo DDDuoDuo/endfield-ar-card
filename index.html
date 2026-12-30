@@ -144,16 +144,23 @@
     const startErr = document.getElementById('start-err');
 
     let started = false;
-    let hologram = null;
     let activeTargetIndex = -1;
     let userDismissed = false;
     let lostTimer = null;
+
+    // Preload 3D EndfieldHUD + Wuling diorama immediately on page load so tapping start is instant
+    const hologram = new EndfieldHologramAssembly({
+      includeEmitterLeadIn: true,
+      assetBase: './assets',
+    });
+    hologram.watchPivot.rotation.x = 0;
+    const assetsPromise = hologram.loadAssets();
 
     async function launchAR() {
       if (started) return;
       started = true;
       btnStart.disabled = true;
-      btnStart.textContent = '正在加载...';
+      btnStart.textContent = '正在启动摄像头...';
       startErr.style.display = 'none';
 
       try {
@@ -201,16 +208,10 @@
         anchorQR.group.add(mountQR);
 
         const mounts = [mountCard, mountQR];
-
-        hologram = new EndfieldHologramAssembly({
-          includeEmitterLeadIn: true,
-          assetBase: './assets',
-        });
-        hologram.watchPivot.rotation.x = 0;
         mountCard.add(hologram.root);
 
-        await hologram.loadAssets();
-        await mindarThree.start();
+        // Start camera synchronously inside tap gesture (required on iOS Safari), in parallel with 3D asset preload
+        await Promise.all([mindarThree.start(), assetsPromise]);
 
         // Hide gate completely -> ZERO UI clutter on screen!
         startGate.classList.add('hidden');
