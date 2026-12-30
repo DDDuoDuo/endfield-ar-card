@@ -225,7 +225,7 @@ export class EndfieldHologramAssembly {
 
   async loadAssets() {
     if (typeof document !== 'undefined' && document.fonts && document.fonts.ready) {
-      await document.fonts.ready;
+      await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 400))]);
     }
 
     const [sceneResp, geoResp, clipsResp] = await Promise.all([

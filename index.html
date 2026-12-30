@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>EndfieldHUD AR</title>
@@ -16,8 +17,6 @@
     }
   </script>
   <style>
-    @import url("https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;900&display=swap");
-
     @font-face {
       font-family: "HarmonyOS Sans";
       src: url("./assets/fonts/HarmonyOS_Sans_Light.ttf") format("truetype");
@@ -148,19 +147,25 @@
     let userDismissed = false;
     let lostTimer = null;
 
-    // Preload 3D EndfieldHUD + Wuling diorama immediately on page load so tapping start is instant
+    // Preload 3D EndfieldHUD + Wuling diorama in the background (never blocks opening the camera!)
     const hologram = new EndfieldHologramAssembly({
       includeEmitterLeadIn: true,
       assetBase: './assets',
     });
     hologram.watchPivot.rotation.x = 0;
-    const assetsPromise = hologram.loadAssets();
+    const assetsPromise = hologram.loadAssets().then(() => {
+      if (activeTargetIndex !== -1 && !userDismissed) {
+        hologram.open();
+      }
+    }).catch((err) => {
+      console.error('3D HUD assets failed to load:', err);
+    });
 
     async function launchAR() {
       if (started) return;
       started = true;
       btnStart.disabled = true;
-      btnStart.textContent = '正在启动摄像头...';
+      btnStart.textContent = '正在请求摄像头...';
       startErr.style.display = 'none';
 
       try {
@@ -180,6 +185,78 @@
           uiScanning: 'no',
           uiError: 'no',
         });
+
+        // Harden MindAR _startVideo for iOS Safari / Android / WeChat WebView:
+        // sets JS muted/playsInline properties, explicitly calls video.play(), and avoids loadedmetadata hang.
+        mindarThree._startVideo = function () {
+          return new Promise(async (resolve, reject) => {
+            try {
+              const video = document.createElement('video');
+              video.muted = true;
+              video.playsInline = true;
+              video.autoplay = true;
+              video.setAttribute('autoplay', '');
+              video.setAttribute('muted', '');
+              video.setAttribute('playsinline', '');
+              video.setAttribute('webkit-playsinline', '');
+              video.style.position = 'absolute';
+              video.style.top = '0px';
+              video.style.left = '0px';
+              video.style.zIndex = '-2';
+              this.container.querySelectorAll('video').forEach((v) => v.remove());
+              this.container.appendChild(video);
+              this.video = video;
+
+              let stream;
+              try {
+                stream = await navigator.mediaDevices.getUserMedia({
+                  audio: false,
+                  video: { facingMode: { ideal: 'environment' } },
+                });
+              } catch {
+                stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+              }
+
+              btnStart.textContent = '正在初始化 AR 追踪...';
+
+              let settled = false;
+              const finish = () => {
+                if (settled) return;
+                if (video.videoWidth > 0 && video.videoHeight > 0) {
+                  settled = true;
+                  video.setAttribute('width', video.videoWidth);
+                  video.setAttribute('height', video.videoHeight);
+                  resolve();
+                }
+              };
+
+              video.addEventListener('loadedmetadata', finish, { once: true });
+              video.addEventListener('loadeddata', finish, { once: true });
+              video.addEventListener('canplay', finish, { once: true });
+              video.srcObject = stream;
+              await video.play().catch(() => {});
+              finish();
+
+              // Fallback poll in case iOS fires metadata before listener or delays event
+              const poll = setInterval(() => {
+                if (settled) {
+                  clearInterval(poll);
+                } else {
+                  finish();
+                }
+              }, 80);
+              setTimeout(() => {
+                clearInterval(poll);
+                if (!settled) {
+                  settled = true;
+                  reject(new Error('摄像头画面初始化超时，请刷新重试'));
+                }
+              }, 12000);
+            } catch (err) {
+              reject(err instanceof Error ? err : new Error(String(err || '无法打开摄像头')));
+            }
+          });
+        };
 
         const { renderer, scene, camera } = mindarThree;
         renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -210,12 +287,6 @@
         const mounts = [mountCard, mountQR];
         mountCard.add(hologram.root);
 
-        // Start camera synchronously inside tap gesture (required on iOS Safari), in parallel with 3D asset preload
-        await Promise.all([mindarThree.start(), assetsPromise]);
-
-        // Hide gate completely -> ZERO UI clutter on screen!
-        startGate.classList.add('hidden');
-
         const onFound = (idx) => {
           if (lostTimer) {
             clearTimeout(lostTimer);
@@ -225,7 +296,7 @@
             mounts[idx].add(hologram.root);
             activeTargetIndex = idx;
           }
-          if (!userDismissed) {
+          if (!userDismissed && hologram.ready) {
             hologram.open();
           }
         };
@@ -246,6 +317,26 @@
         anchorCard.onTargetLost = () => onLost(0);
         anchorQR.onTargetFound = () => onFound(1);
         anchorQR.onTargetLost = () => onLost(1);
+
+        // MindAR's internal _startAR uses `new Promise(async ...)` which swallows rejections instead of rejecting start().
+        // Catch unhandled rejections while starting so we never hang silently on mobile WebGL/network errors.
+        let arRejectionHandler = null;
+        const arRejectionPromise = new Promise((_, reject) => {
+          arRejectionHandler = (ev) => {
+            reject(ev.reason instanceof Error ? ev.reason : new Error(String(ev.reason || 'AR 引擎初始化异常')));
+          };
+          window.addEventListener('unhandledrejection', arRejectionHandler);
+        });
+
+        // Wait ONLY for camera + AR tracking, then hide start gate IMMEDIATELY (never block camera on 3D textures!)
+        try {
+          await Promise.race([mindarThree.start(), arRejectionPromise]);
+        } finally {
+          window.removeEventListener('unhandledrejection', arRejectionHandler);
+        }
+
+        // Hide gate completely -> ZERO UI clutter on screen!
+        startGate.classList.add('hidden');
 
         // Tap anywhere on screen: close HUD when open/opening; tap again to reopen while QR is tracked!
         window.addEventListener('pointerdown', (e) => {
@@ -271,7 +362,7 @@
         btnStart.disabled = false;
         btnStart.textContent = '开启摄像头扫描二维码';
         startErr.style.display = 'block';
-        startErr.textContent = err.message || String(err);
+        startErr.textContent = (err && err.message) ? err.message : String(err || '摄像头启动失败，请重试');
       }
     }
 
