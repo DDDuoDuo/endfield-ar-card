@@ -11,7 +11,7 @@
   <script type="importmap">{"imports":{"three":"./vendor/three.module.js"}}</script>
   <link rel="modulepreload" href="./vendor/tracker.js">
   <link rel="modulepreload" href="./vendor/three.module.js">
-  <link rel="modulepreload" href="./js/hud-assembly.js?v=2">
+  <link rel="modulepreload" href="./js/hud-assembly.js?v=3">
   <link rel="modulepreload" href="./js/hud-textures.js">
   <link rel="modulepreload" href="./js/binary.js">
   <link rel="modulepreload" href="./js/pose.js">
@@ -118,7 +118,24 @@
       const gate = document.getElementById('start-gate');
       const button = document.getElementById('btn-start');
       const error = document.getElementById('start-err');
-      let runtime, fatal, pendingTap = false;
+      let runtime, fatal, gateHiddenAt = 0;
+
+      function waitVideoSize(v) {
+        if (v.videoWidth > 0 && v.videoHeight > 0) return Promise.resolve();
+        return new Promise(resolve => {
+          let done = false;
+          const finish = () => {
+            if (done || !v.videoWidth || !v.videoHeight) return;
+            done = true;
+            clearInterval(timer);
+            resolve();
+          };
+          v.addEventListener('loadedmetadata', finish, { once: true });
+          v.addEventListener('resize', finish, { once: true });
+          const timer = setInterval(finish, 30);
+          setTimeout(() => { if (!done) { done = true; clearInterval(timer); resolve(); } }, 3000);
+        });
+      }
 
       function showError(err) {
         video.srcObject?.getTracks().forEach(track => track.stop());
@@ -154,8 +171,10 @@
           if (fatal) return stream.getTracks().forEach(track => track.stop());
           video.srcObject = stream;
           await video.play();
+          await waitVideoSize(video);
           if (fatal) return;
           gate.classList.add('hidden');
+          gateHiddenAt = performance.now();
         } catch (err) {
           showError(err);
           return;
@@ -164,19 +183,18 @@
           runtime = await prepared;
           if (fatal) return;
           runtime.start(container, video);
-          if (pendingTap) runtime.toggle();
         } catch (err) { fail(err); }
       });
 
-      // Mobile browsers synthesize a single click for a tap. Keep the start
-      // gate outside this subtree so its click can never dismiss the HUD.
+      // Ignore any stray tap while the start gate is up or immediately after dismissing the permission dialog.
       container.addEventListener('click', () => {
+        if (!gate.classList.contains('hidden')) return;
+        if (performance.now() - gateHiddenAt < 350) return;
         if (runtime) runtime.toggle();
-        else pendingTap = true;
       });
       const target = fetch('./assets/card-target.mind', { priority: 'high' });
       const tracker = import('./vendor/tracker.js');
-      const prepared = import('./js/ar.js').then(m => m.prepare(target, tracker, fail));
+      const prepared = import('./js/ar.js?v=3').then(m => m.prepare(target, tracker, fail));
       Promise.all([target, tracker, prepared]).catch(fail);
     })();
   </script>

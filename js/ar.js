@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { EndfieldHologramAssembly } from './hud-assembly.js?v=2';
+import { EndfieldHologramAssembly } from './hud-assembly.js?v=3';
 import { PoseFilter } from './pose.js';
 import { binary } from './binary.js';
 
@@ -98,7 +98,10 @@ export async function prepare(targetResponse, trackerModule, fail) {
   const filter = new PoseFilter();
   const raw = new THREE.Matrix4();
   const openIfReady = () => {
-    if (active !== -1 && !dismissed && hologram.ready) hologram.open();
+    if (active !== -1 && !dismissed && hologram.ready &&
+        (hologram.phase === 'closed' || hologram.phase === 'closing')) {
+      hologram.open();
+    }
   };
   hologram.onReady = openIfReady;
   hologram.onAssetError = fail;
@@ -111,19 +114,21 @@ export async function prepare(targetResponse, trackerModule, fail) {
       stable.visible = false;
       active = -1;
       filter.reset();
+      clearTimeout(lostTimer);
       lostTimer = setTimeout(() => {
+        if (active !== -1) return;
         dismissed = false;
         hologram.close();
       }, 1000);
       return;
     }
+    clearTimeout(lostTimer);
     if (index !== active) {
-      clearTimeout(lostTimer);
       filter.reset();
       active = index;
       mount.scale.setScalar(index === 0 ? 0.46 : 0.82);
-      openIfReady();
     }
+    openIfReady();
     raw.fromArray(matrix).multiply(arInstance.centers[index]);
     // Stabilize the actual QR pivot, including the full card's off-center lever arm.
     if (index === 0) raw.multiply(cardPivot);
@@ -150,6 +155,10 @@ export async function prepare(targetResponse, trackerModule, fail) {
           drawn = false;
           return;
         }
+        // Invariant: whenever a target is actively visible & not manually dismissed, auto-open as soon as ready!
+        if (active !== -1 && !dismissed && hologram.ready && hologram.phase === 'closed') {
+          hologram.open();
+        }
         hologram.update(dt);
         ar.renderer.render(ar.scene, ar.camera);
         drawn = true;
@@ -161,8 +170,16 @@ export async function prepare(targetResponse, trackerModule, fail) {
         hologram.pulseEmitter();
         return;
       }
-      dismissed = hologram.phase === 'opening' || hologram.phase === 'open';
-      hologram.toggle();
+      // Only dismiss if the HUD has visibly expanded; a tap during the brief ignition lead-in keeps it opening!
+      const visiblyOpen = hologram.phase === 'open' ||
+        (hologram.phase === 'opening' && hologram.phaseElapsed >= hologram.EMITTER_LEAD + 0.25);
+      if (visiblyOpen) {
+        dismissed = true;
+        hologram.close();
+      } else {
+        dismissed = false;
+        hologram.open();
+      }
     },
     dispose() { clearTimeout(lostTimer); arInstance?.dispose(); },
   };

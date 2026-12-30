@@ -113,7 +113,7 @@ export class EndfieldHologramAssembly {
     this.watch3DBase = `${assetBase}/watch3d`;
     this.onReady = onReady;
 
-    this.EMITTER_LEAD = 0.22;
+    this.EMITTER_LEAD = 0.10;
     this.OPEN_CLIP = 0.75;
     this.LOOP_CLIP = 13.6833;
     this.CLOSE_CLIP = 0.3333;
