@@ -804,12 +804,23 @@ export function createOEMChromeTexture() {
  */
 export class OEMIntroCanvasRenderer {
   constructor() {
+    this.size = 512;
     this.canvas = document.createElement('canvas');
-    this.canvas.width = 1024;
-    this.canvas.height = 1024;
+    this.canvas.width = this.size;
+    this.canvas.height = this.size;
     this.ctx = this.canvas.getContext('2d');
-    this.texture = makeCanvasTexture(this.canvas, { mipmaps: true });
+    // mipmaps: false avoids expensive gl.generateMipmap() every frame on mobile!
+    this.texture = makeCanvasTexture(this.canvas, { mipmaps: false });
     this.sprites = { uplink: null, commence: null, caption: null };
+    this._done = false;
+    this._lastDrawnT = -1;
+  }
+
+  setTextSprites({ uplink = null, commence = null, caption = null } = {}) {
+    if (uplink) this.sprites.uplink = uplink;
+    if (commence) this.sprites.commence = commence;
+    if (caption) this.sprites.caption = caption;
+    this._lastDrawnT = -1;
   }
 
   async loadTextSprites(texBase = './assets/watch3d/tex') {
@@ -819,6 +830,7 @@ export class OEMIntroCanvasRenderer {
       loadImage(`${texBase}/intro_caption.png`),
     ]);
     this.sprites = { uplink, commence, caption };
+    this._lastDrawnT = -1;
   }
 
   // Exact HUDEasing.standard (0.22, 1, 0.36, 1) & HUDEasing.snap (0.16, 1, 0.30, 1)
@@ -866,13 +878,24 @@ export class OEMIntroCanvasRenderer {
    *  - chromeSlide: 0..1 eased entrance progress for OEM chrome
    */
   render(t) {
+    const introEnd = 3.50;
+    if (t >= introEnd) {
+      if (!this._done) {
+        this.ctx.clearRect(0, 0, this.size, this.size);
+        this.texture.needsUpdate = true;
+        this._done = true;
+        this._lastDrawnT = t;
+      }
+      return { coverActive: false, revealNorm: 1, labelsAlpha: 1, chromeAlpha: 1, chromeSlide: 1 };
+    }
+    this._done = false;
+
     const ctx = this.ctx;
-    const size = 1024;
+    const size = this.size;
     const cx = size / 2;
     const cy = size / 2;
     // Scale MapOperationMetric.Intro (demoDisc=850) cleanly for crisp legibility & zero subpixel aliasing
     const s = size / 680.0;
-    ctx.clearRect(0, 0, size, size);
 
     // Exact MapOperationDuration constants (MapOperationRules.swift:1098-1111)
     const introCRT = 0.50;
@@ -887,7 +910,6 @@ export class OEMIntroCanvasRenderer {
     const introOutlineFade = 0.60;
     const introMarks = 2.70;
     const introCoverFade = 0.35;
-    const introEnd = 3.50;
     const entranceDur = 0.34;
 
     const rawBuild = Math.min(1, Math.max(0, (t - introReveal) / introBuild));
@@ -896,14 +918,27 @@ export class OEMIntroCanvasRenderer {
     const rawChrome = Math.min(1, Math.max(0, (t - introMarks) / entranceDur));
     const chromeAlpha = this._cubicBezier(rawChrome, 0.22, 1.0, 0.36, 1.0);
 
-    if (t >= introEnd) {
-      this.texture.needsUpdate = true;
-      return { coverActive: false, revealNorm: 1, labelsAlpha: 1, chromeAlpha: 1, chromeSlide: 1 };
+    // After scanline finishes (t > 2.90s), canvas is already empty -> skip GPU texture upload!
+    if (t > introReveal + introBuild) {
+      if (this._lastDrawnT <= introReveal + introBuild) {
+        ctx.clearRect(0, 0, size, size);
+        this.texture.needsUpdate = true;
+        this._lastDrawnT = t;
+      }
+      return { coverActive: false, revealNorm, labelsAlpha, chromeAlpha, chromeSlide: chromeAlpha };
     }
+
+    // Throttle redundant redraws if t hasn't advanced meaningfully (~60fps cap)
+    if (this._lastDrawnT >= 0 && Math.abs(t - this._lastDrawnT) < 0.012) {
+      return { coverActive: true, revealNorm, labelsAlpha, chromeAlpha, chromeSlide: chromeAlpha };
+    }
+    this._lastDrawnT = t;
+
+    ctx.clearRect(0, 0, size, size);
 
     ctx.save();
     ctx.beginPath();
-    ctx.arc(cx, cy, 496, 0, Math.PI * 2);
+    ctx.arc(cx, cy, size * 0.484, 0, Math.PI * 2);
     ctx.clip();
 
     // 1. Solid #000000 black cover (opacity=1 until introReveal=1.60s, linear fade over introCoverFade=0.35s)

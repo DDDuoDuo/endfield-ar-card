@@ -7,12 +7,16 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>EndfieldHUD AR</title>
+  <link rel="modulepreload" href="./vendor/three.module.js" />
+  <link rel="modulepreload" href="./vendor/mindar-image-three.prod.js" />
+  <link rel="modulepreload" href="./vendor/controller-mGt1s8dJ.js" />
+  <link rel="modulepreload" href="./vendor/ui-fBadYuor.js" />
   <script type="importmap">
     {
       "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
-        "mindar-image-three": "https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image-three.prod.js"
+        "three": "./vendor/three.module.js",
+        "three/addons/": "./vendor/addons/",
+        "mindar-image-three": "./vendor/mindar-image-three.prod.js"
       }
     }
   </script>
@@ -77,6 +81,7 @@
       height: 100vh;
       overflow: hidden;
       z-index: 1;
+      cursor: pointer;
     }
 
     /* Minimal tap-to-start gate (required by mobile browsers for camera permission; vanishes 100% once camera starts) */
@@ -145,20 +150,34 @@
     let started = false;
     let activeTargetIndex = -1;
     let userDismissed = false;
+    let pendingOpen = false;
     let lostTimer = null;
 
-    // Preload 3D EndfieldHUD + Wuling diorama in the background (never blocks opening the camera!)
+    // 1. PRIORITY PREFETCH: Fetch card-target.mind FIRST into a local Blob URL so MindAR starts with 0ms network wait!
+    const mindTargetUrlPromise = fetch('./assets/card-target.mind')
+      .then((r) => (r.ok ? r.blob() : null))
+      .then((blob) => (blob ? URL.createObjectURL(blob) : './assets/card-target.mind'))
+      .catch(() => './assets/card-target.mind');
+
+    // 2. Build 3D EndfieldHUD assembly (grounded tightly at pivotY=0.98 right above the watch emitter crystal)
     const hologram = new EndfieldHologramAssembly({
       includeEmitterLeadIn: true,
       assetBase: './assets',
+      pivotY: 0.98,
     });
     hologram.watchPivot.rotation.x = 0;
-    const assetsPromise = hologram.loadAssets().then(() => {
-      if (activeTargetIndex !== -1 && !userDismissed) {
-        hologram.open();
-      }
-    }).catch((err) => {
-      console.error('3D HUD assets failed to load:', err);
+
+    // Start 3D HUD Stage-1 preload right after .mind fetch kicks off so it never starves AR startup!
+    mindTargetUrlPromise.finally(() => {
+      hologram.loadAssets().then(() => {
+        if ((activeTargetIndex !== -1 && !userDismissed) || pendingOpen) {
+          pendingOpen = false;
+          userDismissed = false;
+          hologram.open();
+        }
+      }).catch((err) => {
+        console.error('3D HUD assets failed to load:', err);
+      });
     });
 
     async function launchAR() {
@@ -173,21 +192,26 @@
           throw new Error('需要通过 HTTPS 网页访问才能开启摄像头');
         }
 
+        const targetSrc = await mindTargetUrlPromise;
+
+        // Crisp 6DoF world-lock OneEuroFilter tuning:
+        // MindAR's default beta is 1000 (timestamp in ms). filterBeta=400 + filterMinCF=0.0008
+        // eliminates micro-jitter when still while staying GLUED to the real 3D space with zero lag when moving!
         const mindarThree = new MindARThree({
           container: document.getElementById('ar-container'),
-          imageTargetSrc: './assets/card-target.mind',
+          imageTargetSrc: targetSrc,
           maxTrack: 1,
-          filterMinCF: 0.0002,
-          filterBeta: 0.0015,
-          warmupTolerance: 2,
-          missTolerance: 16,
+          filterMinCF: 0.0008,
+          filterBeta: 400,
+          warmupTolerance: 1,
+          missTolerance: 8,
           uiLoading: 'no',
           uiScanning: 'no',
           uiError: 'no',
         });
 
-        // Harden MindAR _startVideo for iOS Safari / Android / WeChat WebView:
-        // sets JS muted/playsInline properties, explicitly calls video.play(), and avoids loadedmetadata hang.
+        // Fast 640x480@60fps camera stream for MindAR computer-vision tracking (4-9x faster than 1080p/4K!)
+        // while Three.js still renders the 3D HUD at crisp 2x Retina resolution!
         mindarThree._startVideo = function () {
           return new Promise(async (resolve, reject) => {
             try {
@@ -208,14 +232,29 @@
               this.video = video;
 
               let stream;
-              try {
-                stream = await navigator.mediaDevices.getUserMedia({
+              const constraintsList = [
+                {
                   audio: false,
-                  video: { facingMode: { ideal: 'environment' } },
-                });
-              } catch {
-                stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+                  video: {
+                    facingMode: { ideal: 'environment' },
+                    width: { ideal: 640 },
+                    height: { ideal: 480 },
+                    frameRate: { ideal: 60, min: 30 },
+                  },
+                },
+                { audio: false, video: { facingMode: { ideal: 'environment' } } },
+                { audio: false, video: true },
+              ];
+              let lastErr = null;
+              for (const c of constraintsList) {
+                try {
+                  stream = await navigator.mediaDevices.getUserMedia(c);
+                  break;
+                } catch (e) {
+                  lastErr = e;
+                }
               }
+              if (!stream) throw lastErr || new Error('无法打开摄像头');
 
               btnStart.textContent = '正在初始化 AR 追踪...';
 
@@ -237,14 +276,10 @@
               await video.play().catch(() => {});
               finish();
 
-              // Fallback poll in case iOS fires metadata before listener or delays event
               const poll = setInterval(() => {
-                if (settled) {
-                  clearInterval(poll);
-                } else {
-                  finish();
-                }
-              }, 80);
+                if (settled) clearInterval(poll);
+                else finish();
+              }, 60);
               setTimeout(() => {
                 clearInterval(poll);
                 if (!settled) {
@@ -259,11 +294,16 @@
         };
 
         const { renderer, scene, camera } = mindarThree;
+        // Cap DPR at 2 (keeps razor-sharp Retina visuals while saving 2.25x GPU fragment work on 3x iPhones!)
+        const applyCrispDPR = () => {
+          renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+        };
+        applyCrispDPR();
         renderer.outputColorSpace = THREE.SRGBColorSpace;
         renderer.toneMapping = THREE.NoToneMapping;
 
-        scene.add(new THREE.AmbientLight(0xd8e4f5, 1.0));
-        const key = new THREE.DirectionalLight(0xfff4d6, 1.85);
+        scene.add(new THREE.AmbientLight(0xdce6f7, 1.05));
+        const key = new THREE.DirectionalLight(0xfff4d6, 1.9);
         key.position.set(1.5, 2.5, 2.5);
         scene.add(key);
 
@@ -281,13 +321,15 @@
         const mountQR = new THREE.Group();
         mountQR.position.set(0, 0, 0);
         mountQR.rotation.x = Math.PI / 2;
-        mountQR.scale.setScalar(0.85);
+        mountQR.scale.setScalar(0.82);
         anchorQR.group.add(mountQR);
 
         const mounts = [mountCard, mountQR];
         mountCard.add(hologram.root);
 
         const onFound = (idx) => {
+          // Stickiness: if full card (0) is already locked & visible, ignore spurious inner QR (1) hijack!
+          if (activeTargetIndex === 0 && idx === 1 && !lostTimer) return;
           if (lostTimer) {
             clearTimeout(lostTimer);
             lostTimer = null;
@@ -308,6 +350,7 @@
               lostTimer = null;
               activeTargetIndex = -1;
               userDismissed = false;
+              pendingOpen = false;
               hologram.close();
             }, 1200);
           }
@@ -318,8 +361,6 @@
         anchorQR.onTargetFound = () => onFound(1);
         anchorQR.onTargetLost = () => onLost(1);
 
-        // MindAR's internal _startAR uses `new Promise(async ...)` which swallows rejections instead of rejecting start().
-        // Catch unhandled rejections while starting so we never hang silently on mobile WebGL/network errors.
         let arRejectionHandler = null;
         const arRejectionPromise = new Promise((_, reject) => {
           arRejectionHandler = (ev) => {
@@ -328,28 +369,58 @@
           window.addEventListener('unhandledrejection', arRejectionHandler);
         });
 
-        // Wait ONLY for camera + AR tracking, then hide start gate IMMEDIATELY (never block camera on 3D textures!)
         try {
           await Promise.race([mindarThree.start(), arRejectionPromise]);
         } finally {
           window.removeEventListener('unhandledrejection', arRejectionHandler);
         }
 
+        // Re-apply capped 2x DPR right after MindAR's internal resize()
+        applyCrispDPR();
+        window.addEventListener('resize', applyCrispDPR);
+
         // Hide gate completely -> ZERO UI clutter on screen!
         startGate.classList.add('hidden');
 
-        // Tap anywhere on screen: close HUD when open/opening; tap again to reopen while QR is tracked!
-        window.addEventListener('pointerdown', (e) => {
+        // Unified Mouse Click & Touch Tap toggle:
+        // Clicking (desktop) or tapping (mobile) anywhere on screen/model toggles HUD open <-> close!
+        let lastToggleMs = 0;
+        const handleToggleTap = () => {
           if (!startGate.classList.contains('hidden')) return;
-          if (!hologram || !hologram.ready) return;
+          const now = performance.now();
+          if (now - lastToggleMs < 220) return;
+          lastToggleMs = now;
+
+          if (!hologram.ready) {
+            // Immediate crystal tap pulse + queue open the millisecond Stage-1 WatchSource finishes!
+            hologram.pulseEmitter();
+            pendingOpen = true;
+            userDismissed = false;
+            return;
+          }
+
           if (hologram.phase === 'open' || hologram.phase === 'opening') {
             userDismissed = true;
+            pendingOpen = false;
             hologram.close();
-          } else if (activeTargetIndex !== -1) {
+          } else {
             userDismissed = false;
+            pendingOpen = false;
             hologram.open();
           }
-        }, { passive: true });
+        };
+
+        if (window.PointerEvent) {
+          window.addEventListener('pointerdown', (e) => {
+            if (e.button != null && e.button !== 0) return;
+            handleToggleTap();
+          }, { passive: true });
+        } else {
+          window.addEventListener('touchstart', handleToggleTap, { passive: true });
+          window.addEventListener('mousedown', (e) => {
+            if (e.button === 0) handleToggleTap();
+          }, { passive: true });
+        }
 
         const clock = new THREE.Clock();
         renderer.setAnimationLoop(() => {
