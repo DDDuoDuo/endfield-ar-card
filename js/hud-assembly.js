@@ -1,3 +1,4 @@
+import { binary } from './binary.js';
 import * as THREE from 'three';
 import {
   createEmitterRingTexture,
@@ -69,9 +70,9 @@ async function loadTexturePack(binUrl, jsonUrl, { srgb = true, flipY = true, mip
 
   await Promise.all(
     entries.map(async ([name, [off, len, mime]]) => {
-      const blob = new Blob([buf.slice(off, off + len)], { type: mime || 'image/png' });
+      const blob = new Blob([new Uint8Array(buf, off, len)], { type: mime || 'image/png' });
       const img = await decodeBlobImage(blob);
-      if (!img) return;
+      if (!img) throw new Error('无法解码纹理 ' + name);
       images.set(name, img);
 
       const tex = new THREE.Texture(img);
@@ -195,7 +196,7 @@ export class EndfieldHologramAssembly {
       new THREE.RingGeometry(0.085, 0.108, 3),
       new THREE.MeshBasicMaterial({
         color: 0xffe878,
-        side: THREE.DoubleSide,
+        side: THREE.DoubleSide, forceSinglePass: true,
         transparent: true,
         opacity: 0.92,
         depthWrite: false,
@@ -214,7 +215,7 @@ export class EndfieldHologramAssembly {
           map: tex,
           transparent: true,
           opacity: 0,
-          side: THREE.DoubleSide,
+          side: THREE.DoubleSide, forceSinglePass: true,
           depthWrite: false,
           ...OPTICAL_ADDITIVE,
         }),
@@ -303,11 +304,11 @@ export class EndfieldHologramAssembly {
     }
 
     this.sceneData = await sceneResp.json();
-    const geoBuf = await geoResp.arrayBuffer();
+    const geoBuf = await binary(geoResp);
 
     // Load binary pre-decomposed clips (or fallback to clips.json if absent)
     if (clipMetaResp.ok && clipBinResp.ok) {
-      const [cMeta, cBuf] = await Promise.all([clipMetaResp.json(), clipBinResp.arrayBuffer()]);
+      const [cMeta, cBuf] = await Promise.all([clipMetaResp.json(), binary(clipBinResp, true)]);
       this.OPEN_CLIP = cMeta.openDuration || 0.75;
       this.LOOP_CLIP = cMeta.loopDuration || 13.6833;
       this.CLOSE_CLIP = cMeta.closeDuration || 0.3333;
@@ -357,11 +358,23 @@ export class EndfieldHologramAssembly {
         this.wulingReady = true;
       })
       .catch((err) => {
-        console.error('Wuling 3D background load failed:', err);
+        if (this.onAssetError) this.onAssetError(err);
+        else console.error('Wuling 3D background load failed:', err);
       });
   }
 
   _bindBinaryClip(buf, desc, nGroups) {
+    const stride = nGroups * 12;
+    if (desc.curves) {
+      const indices = new Uint32Array(buf, desc.dOff, stride);
+      const curves = new Float32Array(buf, desc.dOff + stride * 4, desc.curves * desc.frames);
+      const data = new Float32Array(desc.frames * stride);
+      for (let c = 0; c < stride; ++c) {
+        const base = indices[c] * desc.frames;
+        for (let f = 0; f < desc.frames; ++f) data[f * stride + c] = curves[base + f];
+      }
+      return { frames: desc.frames, times: new Float32Array(buf, desc.tOff, desc.frames), data };
+    }
     return {
       frames: desc.frames,
       times: new Float32Array(buf, desc.tOff, desc.frames),
@@ -445,7 +458,7 @@ export class EndfieldHologramAssembly {
         transparent: true,
         depthWrite: false,
         depthTest: false, // Exact Unity UI painter's draw order via renderOrder!
-        side: THREE.DoubleSide,
+        side: THREE.DoubleSide, forceSinglePass: true,
         ...(additive ? OPTICAL_ADDITIVE : { blending: THREE.NormalBlending }),
         uniforms: {
           uMap: { value: tex || null },
@@ -567,7 +580,7 @@ export class EndfieldHologramAssembly {
         opacity: 1,
         depthWrite: false,
         depthTest: false,
-        side: THREE.DoubleSide,
+        side: THREE.DoubleSide, forceSinglePass: true,
       });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.renderOrder = order;
@@ -591,7 +604,7 @@ export class EndfieldHologramAssembly {
         color: 0x090c12,
         transparent: true,
         opacity: 0.84,
-        side: THREE.DoubleSide,
+        side: THREE.DoubleSide, forceSinglePass: true,
         depthWrite: false,
         depthTest: false,
       }),
@@ -624,7 +637,7 @@ export class EndfieldHologramAssembly {
         opacity: 1,
         depthWrite: false,
         depthTest: false,
-        side: THREE.DoubleSide,
+        side: THREE.DoubleSide, forceSinglePass: true,
       }),
     );
     this.oemIntroMesh.position.z = 16.0;
@@ -716,12 +729,16 @@ export class EndfieldHologramAssembly {
   }
 
   async _loadRealWuling3D() {
-    const [metaResp, binResp] = await Promise.all([
+    const [metaResp, binResp, packedWuling] = await Promise.all([
       fetch(`${this.assetBase}/wuling-3d.json`),
       fetch(`${this.assetBase}/wuling-3d.bin`),
+      loadTexturePack(`${this.assetBase}/wuling-tex.bin`, `${this.assetBase}/wuling-tex.json`, {
+        srgb: false, flipY: false, mipmaps: true,
+      }),
     ]);
     if (!metaResp.ok || !binResp.ok) throw new Error('无法加载武陵 3D 地图网格');
-    const [meta, buf] = await Promise.all([metaResp.json(), binResp.arrayBuffer()]);
+    const meta = await metaResp.json();
+    const buf = await binary(binResp, meta.bytePlanes === 4);
 
     const clampMap = new Map();
     for (const d of meta.draws || []) {
@@ -729,14 +746,12 @@ export class EndfieldHologramAssembly {
     }
 
     let wulingTexCache = null;
-    const packedWuling = await loadTexturePack(
-      `${this.assetBase}/wuling-tex.bin`,
-      `${this.assetBase}/wuling-tex.json`,
-      { srgb: false, flipY: false, mipmaps: true, clampMap },
-    );
-
     if (packedWuling) {
       wulingTexCache = packedWuling.textures;
+      for (const [file, clamp] of clampMap) {
+        const tex = wulingTexCache.get(file);
+        tex.wrapS = tex.wrapT = clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+      }
     } else {
       const texLoader = new THREE.TextureLoader();
       wulingTexCache = new Map();
@@ -917,16 +932,16 @@ export class EndfieldHologramAssembly {
       geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(buf, d.pOff, d.vCount * 3), 3));
       if (d.nType === 'i8') {
         geo.setAttribute('normal', new THREE.BufferAttribute(new Int8Array(buf, d.nOff, d.vCount * 3), 3, true));
-      } else {
+      } else if (d.nOff != null) {
         geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(buf, d.nOff, d.vCount * 3), 3));
       }
       if (d.aType === 'i8') {
         geo.setAttribute('aAux', new THREE.BufferAttribute(new Int8Array(buf, d.aOff, d.vCount * 4), 4, true));
-      } else {
+      } else if (d.aOff != null) {
         geo.setAttribute('aAux', new THREE.BufferAttribute(new Float32Array(buf, d.aOff, d.vCount * 4), 4));
       }
-      geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(buf, d.uOff, d.vCount * 2), 2));
-      geo.setAttribute('aHeight', new THREE.BufferAttribute(new Float32Array(buf, d.hOff, d.vCount), 1));
+      if (d.uOff != null) geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(buf, d.uOff, d.vCount * 2), 2));
+      if (d.hOff != null) geo.setAttribute('aHeight', new THREE.BufferAttribute(new Float32Array(buf, d.hOff, d.vCount), 1));
       if (d.iType === 'u16') {
         geo.setIndex(new THREE.BufferAttribute(new Uint16Array(buf, d.iOff, d.iCount), 1));
       } else {
@@ -1016,7 +1031,7 @@ export class EndfieldHologramAssembly {
         opacity: 0,
         depthWrite: false,
         depthTest: false,
-        side: THREE.DoubleSide,
+        side: THREE.DoubleSide, forceSinglePass: true,
       });
       const plane = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.054), mat);
       plane.position.set(lb.pos[0], lb.pos[1] + 0.015, lb.pos[2] + 0.04);
@@ -1351,7 +1366,7 @@ export class EndfieldHologramAssembly {
       }
     } else if (this.phase === 'open') {
       this.loopElapsed = (this.loopElapsed + scaledDt) % this.LOOP_CLIP;
-      this.oemIntroElapsed += scaledDt;
+      this.oemIntroElapsed = Math.min(this.oemIntroElapsed + scaledDt, this.wulingReady ? Infinity : 1.599);
       this.watchRoot.visible = true;
       this.watchRoot.position.y = Math.sin(this.globalTime * 1.5) * 0.006;
       this._applyClipFrame('loop', this.loopElapsed);
