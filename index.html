@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>EndfieldHUD AR</title>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+        "mindar-image-three": "https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image-three.prod.js"
+      }
+    }
+  </script>
+  <style>
+    @import url("https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;900&display=swap");
+
+    @font-face {
+      font-family: "HarmonyOS Sans";
+      src: url("./assets/fonts/HarmonyOS_Sans_Light.ttf") format("truetype");
+      font-weight: 300;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "HarmonyOS Sans";
+      src: url("./assets/fonts/HarmonyOS_Sans_Regular.ttf") format("truetype");
+      font-weight: 400;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "HarmonyOS Sans";
+      src: url("./assets/fonts/HarmonyOS_Sans_Medium.ttf") format("truetype");
+      font-weight: 500;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "HarmonyOS Sans";
+      src: url("./assets/fonts/HarmonyOS_Sans_Bold.ttf") format("truetype");
+      font-weight: 600 700;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "HarmonyOS Sans";
+      src: url("./assets/fonts/HarmonyOS_Sans_Black.ttf") format("truetype");
+      font-weight: 800 900;
+      font-style: normal;
+      font-display: swap;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000;
+      font-family: "HarmonyOS Sans", "Noto Sans SC", sans-serif;
+      touch-action: none;
+    }
+
+    #ar-container {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      z-index: 1;
+    }
+
+    /* Minimal tap-to-start gate (required by mobile browsers for camera permission; vanishes 100% once camera starts) */
+    #start-gate {
+      position: fixed;
+      inset: 0;
+      z-index: 20;
+      background: #05070a;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 18px;
+      padding: 24px;
+      color: #eef2f7;
+      text-align: center;
+    }
+
+    #start-gate.hidden {
+      display: none;
+    }
+
+    #btn-start {
+      appearance: none;
+      border: 1px solid #ffe600;
+      background: #ffe600;
+      color: #090b0f;
+      font-family: inherit;
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      padding: 15px 32px;
+      cursor: pointer;
+    }
+
+    #btn-start:disabled {
+      opacity: 0.6;
+    }
+
+    #start-err {
+      display: none;
+      max-width: 340px;
+      font-size: 12px;
+      line-height: 1.6;
+      color: #ff8f80;
+    }
+  </style>
+</head>
+<body>
+  <div id="ar-container"></div>
+
+  <div id="start-gate">
+    <button id="btn-start">开启摄像头扫描二维码</button>
+    <div id="start-err"></div>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { MindARThree } from 'mindar-image-three';
+    import { EndfieldHologramAssembly } from './js/hud-assembly.js';
+
+    const startGate = document.getElementById('start-gate');
+    const btnStart = document.getElementById('btn-start');
+    const startErr = document.getElementById('start-err');
+
+    let started = false;
+    let hologram = null;
+    let activeTargetIndex = -1;
+    let userDismissed = false;
+    let lostTimer = null;
+
+    async function launchAR() {
+      if (started) return;
+      started = true;
+      btnStart.disabled = true;
+      btnStart.textContent = '正在加载...';
+      startErr.style.display = 'none';
+
+      try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          throw new Error('需要通过 HTTPS 网页访问才能开启摄像头');
+        }
+
+        const mindarThree = new MindARThree({
+          container: document.getElementById('ar-container'),
+          imageTargetSrc: './assets/card-target.mind',
+          maxTrack: 1,
+          filterMinCF: 0.0002,
+          filterBeta: 0.0015,
+          warmupTolerance: 2,
+          missTolerance: 16,
+          uiLoading: 'no',
+          uiScanning: 'no',
+          uiError: 'no',
+        });
+
+        const { renderer, scene, camera } = mindarThree;
+        renderer.outputColorSpace = THREE.SRGBColorSpace;
+        renderer.toneMapping = THREE.NoToneMapping;
+
+        scene.add(new THREE.AmbientLight(0xd8e4f5, 1.0));
+        const key = new THREE.DirectionalLight(0xfff4d6, 1.85);
+        key.position.set(1.5, 2.5, 2.5);
+        scene.add(key);
+
+        // Dual 6DoF rigid mounts:
+        // Target 0: full business card -> anchored strictly above the QR code at (0.386, -0.186, 0)
+        // Target 1: standalone QR code -> anchored dead-center above the QR code at (0, 0, 0)
+        const anchorCard = mindarThree.addAnchor(0);
+        const mountCard = new THREE.Group();
+        mountCard.position.set(0.386, -0.186, 0);
+        mountCard.rotation.x = Math.PI / 2;
+        mountCard.scale.setScalar(0.46);
+        anchorCard.group.add(mountCard);
+
+        const anchorQR = mindarThree.addAnchor(1);
+        const mountQR = new THREE.Group();
+        mountQR.position.set(0, 0, 0);
+        mountQR.rotation.x = Math.PI / 2;
+        mountQR.scale.setScalar(0.85);
+        anchorQR.group.add(mountQR);
+
+        const mounts = [mountCard, mountQR];
+
+        hologram = new EndfieldHologramAssembly({
+          includeEmitterLeadIn: true,
+          assetBase: './assets',
+        });
+        hologram.watchPivot.rotation.x = 0;
+        mountCard.add(hologram.root);
+
+        await hologram.loadAssets();
+        await mindarThree.start();
+
+        // Hide gate completely -> ZERO UI clutter on screen!
+        startGate.classList.add('hidden');
+
+        const onFound = (idx) => {
+          if (lostTimer) {
+            clearTimeout(lostTimer);
+            lostTimer = null;
+          }
+          if (activeTargetIndex !== idx) {
+            mounts[idx].add(hologram.root);
+            activeTargetIndex = idx;
+          }
+          if (!userDismissed) {
+            hologram.open();
+          }
+        };
+
+        const onLost = (idx) => {
+          if (activeTargetIndex !== idx) return;
+          if (!lostTimer) {
+            lostTimer = setTimeout(() => {
+              lostTimer = null;
+              activeTargetIndex = -1;
+              userDismissed = false;
+              hologram.close();
+            }, 1200);
+          }
+        };
+
+        anchorCard.onTargetFound = () => onFound(0);
+        anchorCard.onTargetLost = () => onLost(0);
+        anchorQR.onTargetFound = () => onFound(1);
+        anchorQR.onTargetLost = () => onLost(1);
+
+        // Tap anywhere on screen: close HUD when open/opening; tap again to reopen while QR is tracked!
+        window.addEventListener('pointerdown', (e) => {
+          if (!startGate.classList.contains('hidden')) return;
+          if (!hologram || !hologram.ready) return;
+          if (hologram.phase === 'open' || hologram.phase === 'opening') {
+            userDismissed = true;
+            hologram.close();
+          } else if (activeTargetIndex !== -1) {
+            userDismissed = false;
+            hologram.open();
+          }
+        }, { passive: true });
+
+        const clock = new THREE.Clock();
+        renderer.setAnimationLoop(() => {
+          const dt = Math.min(clock.getDelta(), 0.05);
+          hologram.update(dt, 1.0);
+          renderer.render(scene, camera);
+        });
+      } catch (err) {
+        started = false;
+        btnStart.disabled = false;
+        btnStart.textContent = '开启摄像头扫描二维码';
+        startErr.style.display = 'block';
+        startErr.textContent = err.message || String(err);
+      }
+    }
+
+    btnStart.addEventListener('click', launchAR);
+  </script>
+</body>
+</html>
