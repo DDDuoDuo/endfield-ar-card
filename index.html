@@ -192,9 +192,9 @@
         if (performance.now() - gateHiddenAt < 350) return;
         if (runtime) runtime.toggle();
       });
-      const target = fetch('./assets/card-target.mind', { priority: 'high' });
+      const target = fetch('./assets/card-target.mind?v=4', { priority: 'high' });
       const tracker = import('./vendor/tracker.js');
-      const prepared = import('./js/ar.js?v=3').then(m => m.prepare(target, tracker, fail));
+      const prepared = import('./js/ar.js?v=4').then(m => m.prepare(target, tracker, fail));
       Promise.all([target, tracker, prepared]).catch(fail);
     })();
   </script>

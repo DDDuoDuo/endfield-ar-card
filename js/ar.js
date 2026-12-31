@@ -126,7 +126,7 @@ export async function prepare(targetResponse, trackerModule, fail) {
     if (index !== active) {
       filter.reset();
       active = index;
-      mount.scale.setScalar(index === 0 ? 0.46 : 0.82);
+      mount.scale.setScalar(index === 0 ? 0.48 : 0.92);
     }
     openIfReady();
     raw.fromArray(matrix).multiply(arInstance.centers[index]);
@@ -136,7 +136,8 @@ export async function prepare(targetResponse, trackerModule, fail) {
     stable.matrixWorldNeedsUpdate = true;
     stable.visible = true;
   }
-  const cardPivot = new THREE.Matrix4().makeTranslation(0.386, -0.186, 0);
+  // Exact top-right yellow QR center on EndfieldHUD-Back-v14-Print.png (2000x1263 -> (1705, 294))
+  const cardPivot = new THREE.Matrix4().makeTranslation(0.3525, 0.1687, 0);
   return {
     start(container, video) {
       const ar = new MindARThree(container, video, Controller, target, onPose);
